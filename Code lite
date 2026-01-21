@@ -1,0 +1,245 @@
+import asyncio
+import logging
+import random
+import time
+from aiogram import Bot, Dispatcher, types, F
+from aiogram.filters import Command
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.exceptions import TelegramBadRequest
+
+API_TOKEN = 'ВТОКЕН_БОТА'
+CHANNEL_ID = '@ваш_канал'  # юзернейм или ID канала
+CHANNEL_LINK = 'https://t.me/ваш_канал'
+
+logging.basicConfig(level=logging.INFO)
+
+bot = Bot(token=API_TOKEN)
+dp = Dispatcher(storage=MemoryStorage())
+
+class GameState(StatesGroup):
+    choosing_location = State()
+    choosing_sublocation = State()
+    event_save = State()
+    digging_loot = State()
+    fighting = State()
+
+users = {}
+
+def get_user(user_id):
+    if user_id not in users:
+        users[user_id] = {
+            "rep": 0,
+            "balance": 0,
+            "inventory": {}, 
+            "loot": {},     
+        }
+    return users[user_id]
+
+RANKS = [
+    "Задохлик", "Шкиляр", "Школьник", "Крутой школьник", "Бешенный школьник",
+    "Безбашенный школьник", "Почти крутэлик", "Крутэлик", "Великий крутэлик", "Амбассадор залазов"
+]
+
+def get_rank(rep):
+    idx = min(max(rep // 1000, 0), 9)
+    return RANKS[idx]
+
+async def check_sub(user_id):
+    try:
+        member = await bot.get_chat_member(chat_id=CHANNEL_ID, user_id=user_id)
+        if member.status in ["member", "administrator", "creator"]:
+            return True
+    except Exception:
+        pass
+    return False
+
+async def sub_error(message: types.Message):
+    await message.answer(f"❌ Доступ закрыт! Подпишись на наш канал: {CHANNEL_LINK}")
+
+
+@dp.message(Command("start"))
+async def cmd_start(message: types.Message):
+    await message.answer("Симулятор полазок запущен! Напиши /lazat чтобы начать.")
+
+@dp.message(Command("avatar"))
+async def cmd_avatar(message: types.Message):
+    u = get_user(message.from_user.id)
+    rank = get_rank(u['rep'])
+    await message.answer(f"Твой профиль:\nРепутация: {u['rep']}\nРанг: {rank}\nБаланс: {u['balance']}₽")
+
+@dp.message(Command("inventory"))
+async def cmd_inv(message: types.Message):
+    u = get_user(message.from_user.id)
+    inv_text = "\n".join([f"- {k}: {v} шт." for k, v in u['inventory'].items()]) or "Пусто"
+    loot_text = "\n".join([f"- {k}: {v} шт." for k, v in u['loot'].items()]) or "Пусто"
+    await message.answer(f"📦 В инвентаре:\n{inv_text}\n\n🎒 Хабар на продажу:\n{loot_text}")
+
+
+@dp.message(Command("lazat"))
+async def cmd_lazat(message: types.Message, state: FSMContext):
+    await state.set_state(GameState.choosing_location)
+    await message.answer("Куда хочешь полезть?\n1 Зацеп\n2 Диггерство\n3 Руф")
+
+@dp.message(GameState.choosing_location, Command("goto"))
+async def cmd_goto(message: types.Message, state: FSMContext):
+    loc = message.text.replace("/goto", "").strip().lower()
+    
+    if loc == "зацеп":
+        await state.update_data(loc="зацеп")
+        await message.answer("Где поищешь объекты?\n1 пойти цепать автобус\n2 пойти цепать трамвай\n3 пойти цепать поезд")
+        await state.set_state(GameState.choosing_sublocation)
+    
+    elif loc == "диггерство":
+        if not await check_sub(message.from_user.id): return await sub_error(message)
+        await state.update_data(loc="диг")
+        await message.answer("Где поищешь объекты?\n1 оглядеться\n2 гугл карты\n3 викимапия")
+        await state.set_state(GameState.choosing_sublocation)
+        
+    elif loc == "руф":
+        if not await check_sub(message.from_user.id): return await sub_error(message)
+        await state.update_data(loc="руф")
+        await message.answer("Где поищешь объекты?\n1 оглядеться\n2 гугл карты\n3 викимапия")
+        await state.set_state(GameState.choosing_sublocation)
+
+
+@dp.message(GameState.choosing_sublocation, Command("search"))
+async def cmd_search(message: types.Message, state: FSMContext):
+    target = message.text.replace("/search", "").strip().lower()
+    data = await state.get_data()
+    user_id = message.from_user.id
+
+    if data['loc'] == "зацеп":
+        if "автобус" in target:
+            await state.update_data(target="автобус")
+            await message.answer("Ты пришёл на остановку, берёшь разбег и...\nЗацепился!\n\nТроллейбус проехал по кочке! Ты слетаешь! Что будешь делать?\n1 Зацепиться разводником\n2 ухватиться по крепче\n3 нечего")
+            await state.set_state(GameState.event_save)
+        elif "трамвай" in target or "поезд" in target:
+            if not await check_sub(user_id): return await sub_error(message)
+            await state.update_data(target=target)
+            await message.answer(f"Ты зацепил {target}! Но вдруг сильная тряска! Что делаешь?\n1 Зацепиться разводником\n2 ухватиться по крепче\n3 нечего")
+            await state.set_state(GameState.event_save)
+
+    elif data['loc'] == "диг":
+        await message.answer("Ты залез на завод всяких бетонных пенисов, отфотографировал всё, и начал искать хабар...\n\nВыбери что хабарить\n1 пдф 7\n2 незапотивайки\n3 гнилой гп5")
+        await state.set_state(GameState.digging_loot)
+
+    elif data['loc'] == "руф":
+        await state.update_data(target="вышка")
+        await message.answer("Ты решил залезть на вышку сибНИИсхоза\n\nПока ты лез подул сильный ветер! Лестница начинает отваливаться! Что будешь делать?\n1 зацепиться руками\n2 зацепиться разводником\n3 нечего")
+        await state.set_state(GameState.event_save)
+
+
+@dp.message(GameState.event_save, Command("save"))
+async def cmd_save(message: types.Message, state: FSMContext):
+    choice = message.text.replace("/save", "").strip().lower()
+    u = get_user(message.from_user.id)
+    data = await state.get_data()
+    
+    chance = 0
+    if "разводник" in choice:
+        if u['inventory'].get("разводник", 0) > 0:
+            chance = 95
+        else:
+            return await message.answer("У тебя нет разводника! Выбери другой вариант.")
+    elif "руками" in choice or "крепче" in choice:
+        chance = 30
+    else:
+        chance = 0
+
+    if u['inventory'].get("перчатки", 0) > 0:
+        chance += 20
+
+    if random.randint(1, 100) <= chance:
+        rep_map = {"автобус": 5, "трамвай": 10, "поезд": 50, "вышка": 100}
+        gain = rep_map.get(data.get('target', 'автобус'), 5)
+        u['rep'] += gain
+        await message.answer(f"Ты засейвился и благополучно завершил полазку!\n\nПолазка удалась!\nКласс: {data.get('target')}\n+{gain} репутации")
+    else:
+        u['rep'] -= 10
+        await message.answer("Ты упал! Полазка провалена. -10 репутации")
+    
+    await state.clear()
+
+
+@dp.message(GameState.digging_loot, Command("habar"))
+async def cmd_habar(message: types.Message, state: FSMContext):
+    loot_item = message.text.replace("/habar", "").strip().lower()
+    await state.update_data(current_loot=loot_item, start_time=time.time())
+    await message.answer("Слышно шаги... Это ЧОПы!\nБежать /run использовать пу /fight у тебя 5 секунд!")
+    await state.set_state(GameState.fighting)
+
+@dp.message(GameState.fighting, Command("run", "fight"))
+async def cmd_combat(message: types.Message, state: FSMContext):
+    data = await state.get_data()
+    u = get_user(message.from_user.id)
+    
+    if time.time() - data['start_time'] > 5:
+        u['rep'] -= 20
+        await message.answer("Ты слишком долго думал! ЧОПы поймали тебя. -20 репутации")
+        await state.clear()
+        return
+
+    if "/fight" in message.text:
+        if u['inventory'].get("пу 2", 0) > 0:
+            u['rep'] += 10
+            u['loot'][data['current_loot']] = u['loot'].get(data['current_loot'], 0) + 1
+            await message.answer(f"Ты отразил подлую атаку ЧОПа!\nТвой {data['current_loot']}!\nЦена: 500₽. Продать /shop\n\nПолазка удалась! +10 репутации")
+        else:
+            await message.answer("У тебя нет ПУ 2! ЧОПы тебя повязали.")
+    else: # /run
+        if random.randint(1, 100) <= 50:
+            await message.answer("Ты успешно убежал, но хабар пришлось оставить.")
+        else:
+            await message.answer("Тебя догнали! Полазка провалена.")
+    
+    await state.clear()
+
+
+@dp.message(Command("shop"))
+async def cmd_shop(message: types.Message):
+    await message.answer(
+        "🛒 Магазин:\n"
+        "1 Разводник - 2000₽ (Команда: `/buy_1`)\n"
+        "2 ПУ 2 - 5000₽ (Команда: `/buy_2`)\n"
+        "3 Перчатки - 1500₽ (Команда: `/buy_3`)\n\n"
+        "Чтобы продать хабар, пиши: `/sell название` (например: `/sell пдф 7`)"
+    )
+
+@dp.callback_query()
+@dp.message(Command("buy_1", "buy_2", "buy_3"))
+async def cmd_buy(message: types.Message):
+    u = get_user(message.from_user.id)
+    items = {"/buy_1": ("разводник", 2000), "/buy_2": ("пу 2", 5000), "/buy_3": ("перчатки", 1500)}
+    cmd = message.text.split()[0]
+    
+    name, price = items[cmd]
+    if u['balance'] >= price:
+        u['balance'] -= price
+        u['inventory'][name] = u['inventory'].get(name, 0) + 1
+        await message.answer(f"Куплено: {name}!")
+    else:
+        await message.answer("Недостаточно денег!")
+
+@dp.message(Command("sell"))
+async def cmd_sell(message: types.Message):
+    u = get_user(message.from_user.id)
+    item_name = message.text.replace("/sell", "").strip().lower()
+    
+    if u['loot'].get(item_name, 0) > 0:
+        u['loot'][item_name] -= 1
+        u['balance'] += 500
+        await message.answer(f"Продан {item_name} за 500₽")
+    else:
+        await message.answer("У тебя нет такого предмета в хабаре!")
+
+async def main():
+    print("Бот запущен и готов к работе...")
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        logging.info("Бот выключен")
